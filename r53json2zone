@@ -227,10 +227,12 @@ check_dependencies "${DEPENDENCIES[@]}"
 check_updates_background
 
 # 3. Generate the BIND Zone File
-# Logic: Collapses A/AAAA Alias pairs into one CNAME.
+# Logic: Collapses A/AAAA Alias pairs into one CNAME. Only Alias records are
+# deduplicated by name; every other record set is kept, so a name with several
+# record types (for example apex MX + TXT) keeps all of them.
 jq -r '
   .ResourceRecordSets
-  | unique_by(.Name)
+  | map(select(.AliasTarget | not)) + (map(select(.AliasTarget)) | unique_by(.Name))
   | .[]
   | if .ResourceRecords then
       . as $parent | .ResourceRecords[] |
