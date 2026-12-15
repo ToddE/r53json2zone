@@ -230,18 +230,36 @@ check_updates_background
 # Logic: Collapses A/AAAA Alias pairs into one CNAME. Only Alias records are
 # deduplicated by name; every other record set is kept, so a name with several
 # record types (for example apex MX + TXT) keeps all of them.
+#
+# Route 53 treats every target hostname as fully qualified, with or without a
+# trailing dot. In a zone file a name without one is relative, and importers
+# append the zone name (aspmx.l.google.com -> aspmx.l.google.com.example.com.),
+# so targets of CNAME, NS, PTR, MX and SRV records get a trailing dot.
+# Route 53 also escapes some characters in record names as \ooo octal
+# (a wildcard comes back as \052.example.com.); names are unescaped.
 jq -r '
+  def fqdn: if endswith(".") then . else . + "." end;
+  def unescape: gsub("\\\\(?<o>[0-7]{3})";
+      .o | explode | map(. - 48) | [.[0] * 64 + .[1] * 8 + .[2]] | implode);
+  def target($type):
+      if $type == "CNAME" or $type == "NS" or $type == "PTR" then fqdn
+      elif $type == "MX" then ([splits("\\s+")] | .[0] + " " + (.[1] | fqdn))
+      elif $type == "SRV" then ([splits("\\s+")] | .[0:3] + [(.[3] | fqdn)] | join(" "))
+      else . end;
   .ResourceRecordSets
   | map(select(.AliasTarget | not)) + (map(select(.AliasTarget)) | unique_by(.Name))
   | .[]
   | if .ResourceRecords then
       . as $parent | .ResourceRecords[] |
-      $parent.Name + " " + ($parent.TTL|tostring) + " IN " + $parent.Type + " " + .Value
+      ($parent.Name | unescape) + " " + ($parent.TTL|tostring) + " IN " + $parent.Type + " " + (.Value | target($parent.Type))
     else
       # Converts AWS Aliases to standard CNAMEs
-      .Name + " 300 IN CNAME " + .AliasTarget.DNSName
+      (.Name | unescape) + " 300 IN CNAME " + (.AliasTarget.DNSName | fqdn)
     end
-' "$R53JSONFILE" > "$OUTPUT_FILE"
+' "$R53JSONFILE" > "$OUTPUT_FILE" || {
+    echo -e "${ORANGE}✖ Error: could not convert $R53JSONFILE${NC}" >&2
+    exit 1
+}
 
 echo -e "${GREEN}✔${NC} ${BOLD}Zone file created:${NC} $OUTPUT_FILE"
 
